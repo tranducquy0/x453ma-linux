@@ -1,0 +1,4 @@
+# Tested Linux versions usable from the workflow_dispatch version dropdown.
+# Add a version here and to the dropdown only after verify-config passes.
+7.3.6  8183d475a76a0faffa92d6cd500af421f589dfd0300a0f1060bb875e11d45723
+7.3.11 8113b22d40f3b971283e134e5c666b3ad7f3874d9c1e9bbc0356ca3ff6cfc65e

@@ -6,6 +6,26 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      linux_version:
+        description: Linux kernel version
+        required: true
+        default: '7.3.6'
+        type: choice
+        options:
+          # keep in sync with .github/kernel-checksums.txt
+          - '7.3.6'
+          - '7.3.11'
+      profile:
+        description: Kernel profile to build
+        required: true
+        default: 'ci'
+        type: choice
+        options:
+          - ci
+          - full
+          - no-bat
+          - custom
   schedule:
     - cron: '23 4 * * 1'
 
@@ -17,10 +37,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  KERNEL_VERSION: 7.3.6
-  KERNEL_SHA256: 8183d475a76a0faffa92d6cd500af421f589dfd0300a0f1060bb875e11d45723
-  KERNEL_TARBALL: linux-7.3.6.tar.xz
+  KERNEL_VERSION: ${{ inputs.linux_version || '7.3.6' }}
+  KERNEL_TARBALL: linux-${{ inputs.linux_version || '7.3.6' }}.tar.xz
   KERNEL_CACHE: ~/.cache/kernel
+  PROFILE: ${{ inputs.profile || 'ci' }}
   CCACHE_MAXSIZE: 2G
 
 jobs:
@@ -39,6 +59,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential bc bison flex libssl-dev libelf-dev
+
+      - name: Resolve kernel checksum
+        run: |
+          sha="$(awk -v v="$KERNEL_VERSION" '$1 == v { print $2; exit }' .github/kernel-checksums.txt)"
+          [ -n "$sha" ] || { echo "::error::unsupported kernel version $KERNEL_VERSION"; exit 1; }
+          echo "KERNEL_SHA256=$sha" >> "$GITHUB_ENV"
 
       - name: Cache kernel tarball
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
@@ -88,6 +114,12 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential bc bison flex libssl-dev libelf-dev cpio zstd ccache kmod
 
+      - name: Resolve kernel checksum
+        run: |
+          sha="$(awk -v v="$KERNEL_VERSION" '$1 == v { print $2; exit }' .github/kernel-checksums.txt)"
+          [ -n "$sha" ] || { echo "::error::unsupported kernel version $KERNEL_VERSION"; exit 1; }
+          echo "KERNEL_SHA256=$sha" >> "$GITHUB_ENV"
+
       - name: Cache kernel tarball
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -99,9 +131,9 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cache/ccache
-          key: ccache-${{ runner.os }}-${{ env.KERNEL_TARBALL }}-${{ hashFiles('config/*.fragment', 'config/profiles/*.fragment', 'config/profiles/*.conf', 'scripts/x453ma-kernel.sh', 'scripts/profile.sh') }}
+          key: ccache-${{ runner.os }}-${{ env.KERNEL_TARBALL }}-${{ env.PROFILE }}-${{ hashFiles('config/*.fragment', 'config/profiles/*.fragment', 'config/profiles/*.conf', 'scripts/x453ma-kernel.sh', 'scripts/profile.sh') }}
           restore-keys: |
-            ccache-${{ runner.os }}-${{ env.KERNEL_TARBALL }}-
+            ccache-${{ runner.os }}-${{ env.KERNEL_TARBALL }}-${{ env.PROFILE }}-
 
       - name: Fetch pinned kernel
         run: |
@@ -113,32 +145,43 @@ jobs:
           echo "$KERNEL_SHA256  $tarball" | sha256sum -c -
           tar -xf "$tarball" -C "$RUNNER_TEMP"
 
-      - name: Build ci profile
+      - name: Build ${{ env.PROFILE }} profile
         env:
           SRC: ${{ runner.temp }}/linux-${{ env.KERNEL_VERSION }}
         run: |
-          JOBS="$(nproc)" scripts/x453ma-kernel.sh build --profile ci
+          if [ "$PROFILE" = custom ]; then
+            printf 'ymnymys' | scripts/custom-profile.sh --src "$SRC" \
+              --output config/profiles/custom.fragment
+          fi
+          JOBS="$(nproc)" scripts/x453ma-kernel.sh build --profile "$PROFILE"
 
       - name: Package artifacts
         env:
           SRC: ${{ runner.temp }}/linux-${{ env.KERNEL_VERSION }}
         run: |
+          case "$PROFILE" in
+            full)   kname=x453ma ;;
+            no-bat) kname=x453ma-nobat ;;
+            *)      kname="x453ma-$PROFILE" ;;
+          esac
+          build_dir="$PWD/build/$PROFILE"
           artworks="$PWD/artifacts"
           mkdir -p "$artworks/modules"
-          make -C "$SRC" O="$PWD/build/ci" \
+          make -C "$SRC" O="$build_dir" \
             INSTALL_MOD_PATH="$artworks/modules" modules_install
           rm -f "$artworks"/modules/lib/modules/*/build \
             "$artworks"/modules/lib/modules/*/source
-          tar --zstd -cf "$artworks/modules-x453ma-ci.tar.zst" -C "$artworks/modules" lib
+          tar --zstd -cf "$artworks/modules-$kname.tar.zst" -C "$artworks/modules" lib
           rm -rf "$artworks/modules"
 
-          cp build/ci/arch/x86/boot/bzImage "$artworks/vmlinuz-x453ma-ci"
-          cp build/ci/System.map "$artworks/System.map-x453ma-ci"
-          cp build/ci/.config "$artworks/config-x453ma-ci"
+          cp "$build_dir/arch/x86/boot/bzImage" "$artworks/vmlinuz-$kname"
+          cp "$build_dir/System.map" "$artworks/System.map-$kname"
+          cp "$build_dir/.config" "$artworks/config-$kname"
 
           {
             echo "kernel_version: $KERNEL_VERSION"
-            echo "kernel_release: $(cat build/ci/.kernelrelease)"
+            echo "kernel_release: $(cat "$build_dir/.kernelrelease")"
+            echo "profile: $PROFILE"
             echo "commit: $GITHUB_SHA"
             echo "runner: $ImageOS $ImageVersion"
             echo "compiler: $(gcc --version | head -1)"
@@ -158,7 +201,7 @@ jobs:
       - name: Upload kernel artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: kernel-ci-${{ github.sha }}
+          name: kernel-${{ env.PROFILE }}-${{ github.sha }}
           path: artifacts/*
           retention-days: 14
           if-no-files-found: error
@@ -173,7 +216,7 @@ jobs:
       - name: Download artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: kernel-ci-${{ github.sha }}
+          name: kernel-${{ env.PROFILE }}-${{ github.sha }}
           path: artifacts
 
       - name: Publish release assets

@@ -358,9 +358,12 @@ resolution fails loudly if identity drifts.
 `ci` profile on `ubuntu-24.04` with pinned kernel 7.3.6, cached tarball and
 ccache. CI uploads `vmlinuz-x453ma-ci`, a zstd module tree, `System.map`,
 resolved config, build info and SHA-256 sums; version tags publish the same
-files to a GitHub release. The runner toolchain is Ubuntu's GCC, not the
-laptop's Arch GCC, so CI proves config + compile, not bit-identical local
-builds. CI never runs `install`, `mkinitcpio`, or touches NVRAM.
+files to a GitHub release. Manual `workflow_dispatch` runs offer two dropdowns:
+Linux version (`7.3.6`, `7.3.11`; both verified, checksums in
+`.github/kernel-checksums.txt`) and profile (`ci`, `full`, `no-bat`, `custom`).
+Forks inherit both. The runner toolchain is Ubuntu's GCC, not the laptop's Arch
+GCC, so CI proves config + compile, not bit-identical local builds. CI never
+runs `install`, `mkinitcpio`, or touches NVRAM.
 
 ---
 
