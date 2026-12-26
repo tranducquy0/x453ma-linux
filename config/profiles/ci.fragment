@@ -1,0 +1,28 @@
+#
+# ci.fragment — build speed for throwaway GitHub Actions runners
+#
+# Same hardware config as full; only build-time-only knobs differ. Do not
+# install this as a daily kernel: it trades runtime debuggability for CI time.
+#
+CONFIG_LOCALVERSION="-x453ma-ci"
+
+# No DWARF, no BTF, no LTO.
+CONFIG_DEBUG_INFO_NONE=y
+CONFIG_LTO_NONE=y
+
+# Skip objtool/ORC and ftrace instrumentation.
+# CONFIG_UNWINDER_ORC is not set
+CONFIG_UNWINDER_FRAME_POINTER=y
+# CONFIG_FTRACE is not set
+# CONFIG_FUNCTION_TRACER is not set
+# CONFIG_DYNAMIC_FTRACE is not set
+# CONFIG_KPROBE_EVENTS is not set
+
+# Smaller kallsyms, shorter link.
+# CONFIG_KALLSYMS_ALL is not set
+
+# Warnings must not fail CI on a newer compiler.
+CONFIG_WERROR=n
+
+# The artifact tar compresses modules once; skip per-module compression.
+# CONFIG_MODULE_COMPRESS is not set

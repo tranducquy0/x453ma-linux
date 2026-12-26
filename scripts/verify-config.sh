@@ -17,35 +17,63 @@ set -uo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PKG="$(dirname -- "$HERE")"
 SRC="${SRC:-$(cd -- "$PKG/.." && pwd)}"
-FRAG="${FRAG:-$PKG/config/x453ma.fragment}"
 WORK="${WORK:-$(mktemp -d "${TMPDIR:-/tmp}/x453ma-verify.XXXXXX")}"
 KEEP="${KEEP:-0}"
+PROFILE="full"
+
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '3,15p' "${BASH_SOURCE[0]}"; }
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --profile)   [[ $# -ge 2 ]] || die "--profile needs a name"; PROFILE="$2"; shift 2 ;;
+        --profile=*) PROFILE="${1#*=}"; shift ;;
+        -h|--help)   usage; exit 0 ;;
+        *)           die "unknown argument: $1 (try --help)" ;;
+    esac
+done
+
+# shellcheck source=scripts/profile.sh
+source "$HERE/profile.sh"
+profile_load "$PROFILE" || die "unknown profile '$PROFILE' (available: $(profile_ids | tr '\n' ' '))"
+
+if [[ -n "${FRAG:-}" ]]; then
+    # Legacy override: verify one arbitrary fragment against x86_64_defconfig.
+    FRAGS=("$FRAG")
+else
+    FRAG_OUT="$(profile_fragments "$PROFILE")" \
+        || die "profile '$PROFILE' has a missing fragment (or KERNEL_FRAGMENT points nowhere)"
+    mapfile -t FRAGS <<<"$FRAG_OUT"
+fi
+SNAPSHOT="$(profile_snapshot "$PROFILE")"
 
 # CONFIG_LINUX_DIR lets the caller point at a freshly unpacked kernel tree.
 if [[ -n "${CONFIG_LINUX_DIR:-}" ]]; then
     SRC="$CONFIG_LINUX_DIR"
 fi
 
-die() { printf 'error: %s\n' "$*" >&2; exit 1; }
-
 [[ -f "$SRC/Makefile"        ]] || die "not a kernel tree: $SRC"
 [[ -f "$SRC/.config"         ]] && die "$SRC is not a clean source tree (it has a .config). Run 'make mrproper' in it, or point CONFIG_LINUX_DIR at a pristine copy."
 [[ -d "$SRC/include/config"  ]] && die "$SRC/include/config exists — source tree is not clean; run 'make mrproper'."
 [[ -d "$SRC/arch/x86/include/generated" ]] && die "$SRC/arch/x86/include/generated exists — source tree is not clean; run 'make mrproper'."
-[[ -f "$FRAG"                ]] || die "no fragment at $FRAG"
+for f in "${FRAGS[@]}"; do
+    [[ -f "$f" ]] || die "no fragment at $f"
+done
 
 trap '[ "$KEEP" = 1 ] || rm -rf "$WORK"' EXIT
 
 echo "tree    : $SRC"
-echo "fragment: $FRAG"
+echo "profile : $PROFILE"
+echo "fragments:"
+printf '          %s\n' "${FRAGS[@]}"
 echo "workdir : $WORK"
 echo
 
 echo "==> make defconfig"
 make -C "$SRC" O="$WORK" defconfig >/dev/null || die "defconfig failed"
 
-echo "==> merging fragment"
-"$SRC/scripts/kconfig/merge_config.sh" -m -O "$WORK" "$WORK/.config" "$FRAG" \
+echo "==> merging ${#FRAGS[@]} fragment(s)"
+"$SRC/scripts/kconfig/merge_config.sh" -m -O "$WORK" "$WORK/.config" "${FRAGS[@]}" \
     >"$WORK/merge.log" 2>&1 || { cat "$WORK/merge.log"; die "merge_config.sh failed"; }
 
 echo "==> make olddefconfig (resolves dependencies)"
@@ -55,9 +83,9 @@ make -C "$SRC" O="$WORK" olddefconfig >"$WORK/olddefconfig.log" 2>&1 \
 grep -i 'warning' "$WORK/olddefconfig.log" | sed 's/^/    warn: /'
 
 echo
-python3 - "$FRAG" "$WORK/.config" <<'PY'
+python3 - "$WORK/.config" "${FRAGS[@]}" <<'PY'
 import sys
-frag, final = sys.argv[1], sys.argv[2]
+final, frags = sys.argv[1], sys.argv[2:]
 cfg = {}
 for line in open(final):
     s = line.strip()
@@ -66,15 +94,20 @@ for line in open(final):
     elif s.startswith("# CONFIG_") and s.endswith(" is not set"):
         cfg[s[2:-11]] = "n"
 
+# Effective requested state: later fragments override earlier ones, matching
+# merge_config.sh. Base y + overlay n must not be reported as a conflict.
+desired = {}
+for path in frags:
+    for raw in open(path):
+        s = raw.strip()
+        if s.startswith("# CONFIG_") and s.endswith(" is not set"):
+            desired[s[2:-11]] = "n"
+        elif s.startswith("CONFIG_") and "=" in s:
+            k, want = s.split("=", 1)
+            desired[k] = want
+
 missing, conflict, ok = [], [], 0
-for raw in open(frag):
-    s = raw.strip()
-    if s.startswith("# CONFIG_") and s.endswith(" is not set"):
-        k, want = s[2:-11], "n"
-    elif s.startswith("CONFIG_") and "=" in s:
-        k, want = s.split("=", 1)
-    else:
-        continue
+for k, want in desired.items():
     if k not in cfg:
         missing.append(k)
     elif cfg[k] != want:
@@ -101,6 +134,9 @@ EXPECTED_ABSENT = {
     "CONFIG_E1000", "CONFIG_E1000E", "CONFIG_MT7601U", "CONFIG_RT2X00", "CONFIG_ZD1211RW",
     "CONFIG_OCFS2_FS", "CONFIG_UBIFS_FS", "CONFIG_REGULATOR_DEBUG",
     "CONFIG_SND_PCM_OSS", "CONFIG_EFI_VARS_PSTORE", "CONFIG_WIRELESS_EXT",
+    # build-speed.fragment turns ftrace off, so these disappear with it
+    "CONFIG_DYNAMIC_FTRACE", "CONFIG_FUNCTION_TRACER",
+    "CONFIG_KPROBE_EVENTS", "CONFIG_KPROBE_SAMPLE",
 }
 unexpected = [k for k in missing if k not in EXPECTED_ABSENT]
 
@@ -123,6 +159,6 @@ if [[ $rc -eq 0 ]]; then
     echo
     echo "resolved .config left at: $WORK/.config"
     KEEP=1
-    echo "copy it to config/x453ma.config if you want to snapshot it."
+    echo "copy it to $SNAPSHOT if you want to snapshot it."
 fi
 exit $rc

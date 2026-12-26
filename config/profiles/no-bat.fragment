@@ -1,0 +1,24 @@
+#
+# no-bat.fragment — X453MA with no battery driver loaded
+#
+# Use when the battery is dead or removed. ACPI_BATTERY cannot be disabled
+# outright: ASUS_WMI depends on it and dropping it would take fan control,
+# hotkeys and the wireless rfkill switch with it. Building it as a module
+# lets install blacklist it (battery.ko) while keeping ASUS WMI available.
+# The dependent ASUS WMI symbols are limited to =m by Kconfig, so restate
+# them here to keep the effective-config check honest.
+#
+CONFIG_LOCALVERSION="-x453ma-nobat"
+CONFIG_ACPI_BATTERY=m
+CONFIG_ASUS_WMI=m
+CONFIG_ASUS_NB_WMI=m
+CONFIG_ASUS_ARMOURY=m
+CONFIG_ASUS_WIRELESS=y
+CONFIG_FW_ATTR_CLASS=m
+
+# Battery stays built as a module only because ASUS_WMI depends on it. The
+# built-in cmdline blocks loading it; the bootloader cmdline is still appended
+# because CMDLINE_OVERRIDE stays off.
+CONFIG_CMDLINE_BOOL=y
+CONFIG_CMDLINE="module_blacklist=battery"
+# CONFIG_CMDLINE_OVERRIDE is not set
