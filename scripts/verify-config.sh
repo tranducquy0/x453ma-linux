@@ -106,17 +106,21 @@ for path in frags:
             k, want = s.split("=", 1)
             desired[k] = want
 
-missing, conflict, ok = [], [], 0
+missing, conflict, ok, off_ok = [], [], 0, 0
 for k, want in desired.items():
     if k not in cfg:
-        missing.append(k)
+        if want == "n":
+            off_ok += 1
+        else:
+            missing.append(k)
     elif cfg[k] != want:
         conflict.append((k, want, cfg[k]))
     else:
         ok += 1
 
 print(f"    honoured verbatim : {ok}")
-print(f"    not emitted       : {len(missing)}   (parent menu off, dependency-gated, or symbol gone)")
+print(f"    off (omitted)     : {off_ok}   (already satisfied by a parent menu being off)")
+print(f"    not emitted       : {len(missing)}   (requested enabled, but symbol gone/dependency-gated)")
 print(f"    resolved differently: {len(conflict)}")
 for k in sorted(missing):
     print(f"      absent    {k}")

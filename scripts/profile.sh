@@ -73,7 +73,10 @@ profile_fragments() {
 	printf '%s/config/x453ma.fragment\n' "$PROFILE_PKG"
 	[[ -f "$PROFILE_PKG/config/build-speed.fragment" ]] \
 		&& printf '%s/config/build-speed.fragment\n' "$PROFILE_PKG"
-	if [[ -n "$P_FRAGMENT" ]]; then
+	if [[ -n "${OVERLAY_FRAGMENT:-}" ]]; then
+		[[ -f "$OVERLAY_FRAGMENT" ]] || return 1
+		printf '%s\n' "$OVERLAY_FRAGMENT"
+	elif [[ -n "$P_FRAGMENT" ]]; then
 		frag="$PROFILE_PKG/$P_FRAGMENT"
 		[[ -f "$frag" ]] || return 1
 		printf '%s\n' "$frag"

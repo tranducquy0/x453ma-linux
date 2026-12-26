@@ -9,6 +9,7 @@
 #   ./scripts/x453ma-kernel.sh [--profile P] verify   check the fragments still resolve
 #   ./scripts/x453ma-kernel.sh [--profile P] info     show what would be installed
 #   ./scripts/x453ma-kernel.sh profiles               list available profiles
+#   ./scripts/x453ma-kernel.sh [--profile custom] [--reconfigure] config|build|both
 #
 # Profiles live in config/profiles/<id>.conf; default is 'full'. Each profile
 # has its own build/<id> directory, kernel localversion and snapshot.
@@ -36,7 +37,7 @@ warn() { printf '\033[1;33m warn:\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 usage() {
-    sed -n '3,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '3,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 # shellcheck source=scripts/profile.sh
@@ -59,6 +60,10 @@ done
 [[ -n "$CMD" ]] || { usage; exit 2; }
 
 profile_load "$PROFILE" || die "unknown profile '$PROFILE' (available: $(profile_ids | tr '\n' ' '))"
+if [[ "$RECONFIGURE" == 1 ]]; then
+    [[ "$PROFILE" == custom ]] || die "--reconfigure only applies to --profile custom"
+    case "$CMD" in config|build|both) ;; *) die "--reconfigure only applies to config/build/both" ;; esac
+fi
 KNAME="$(profile_kname "$PROFILE")"
 LOCALVERSION="$(profile_localversion "$PROFILE")"
 SNAPSHOT="$(profile_snapshot "$PROFILE")"
@@ -70,6 +75,15 @@ fragments_for_profile() {
     out="$(profile_fragments "$PROFILE")" \
         || die "profile '$PROFILE' has a missing fragment (or KERNEL_FRAGMENT points nowhere)"
     mapfile -t FRAGS <<<"$out"
+}
+
+ensure_custom_fragment() {
+    [[ "$PROFILE" == custom ]] || return 0
+    local frag="$PKG/config/profiles/custom.fragment"
+    if [[ "$RECONFIGURE" == 1 || ! -f "$frag" ]]; then
+        log "running custom feature wizard"
+        "$PKG/scripts/custom-profile.sh" --src "$SRC" --output "$frag"
+    fi
 }
 
 # ---- ccache: the biggest build-time win available on a slow machine ------
@@ -145,10 +159,11 @@ assert_build_profile() {
 }
 
 cmd_config() {
+    check_tree_clean
+    ensure_custom_fragment
     fragments_for_profile
     log "resolving .config for profile '$PROFILE' from defconfig + ${#FRAGS[@]} fragment(s)"
     printf '     - %s\n' "${FRAGS[@]}"
-    check_tree_clean
     mkdir -p "$BUILD"
     make -C "$SRC" O="$BUILD" defconfig
     "$SRC/scripts/kconfig/merge_config.sh" -m -O "$BUILD" "$BUILD/.config" "${FRAGS[@]}"
@@ -162,8 +177,9 @@ cmd_config() {
 cmd_build() {
     check_tree_clean
     mkdir -p "$BUILD"
-    if [[ ! -f "$BUILD/.config" ]]; then
-        log "no .config for profile '$PROFILE' yet; generating"
+    if [[ "$RECONFIGURE" == 1 || ! -f "$BUILD/.config" \
+       || ( "$PROFILE" == custom && ! -f "$PKG/config/profiles/custom.fragment" ) ]]; then
+        [[ -f "$BUILD/.config" && "$RECONFIGURE" != 1 ]] || log "no current .config for profile '$PROFILE'; generating"
         cmd_config
     else
         assert_build_profile
