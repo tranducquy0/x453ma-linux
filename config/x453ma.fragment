@@ -25,7 +25,7 @@
 #   3. Nothing here assumes BIOS-only boot. UEFI and BIOS/CSM both stay alive.
 #   4. Symbol names drift between kernel releases (RETPOLINE ->
 #      MITIGATION_RETPOLINE, BTRFS_FS_XATTR and X86_5LEVEL no longer exist in
-#      7.2, WLAN_VENDOR_ATH9K is WLAN_VENDOR_ATH, ...). Every line below was
+#      7.2/7.3, WLAN_VENDOR_ATH9K is WLAN_VENDOR_ATH, ...). Every line below was
 #      verified against this tree; re-verify after a big version jump with
 #      scripts/verify-config.sh.
 #

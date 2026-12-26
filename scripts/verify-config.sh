@@ -4,7 +4,7 @@
 # we intend on the *current* kernel tree.
 #
 # Why this exists: kernel Kconfig symbol names drift between releases. In
-# Linux 7.2 alone we hit RETPOLINE -> MITIGATION_RETPOLINE, BTRFS_FS_XATTR and
+# Linux 7.2/7.3 we hit RETPOLINE -> MITIGATION_RETPOLINE, BTRFS_FS_XATTR and
 # X86_5LEVEL gone, WLAN_VENDOR_ATH9K -> WLAN_VENDOR_ATH, MOUSEPS2 ->
 # MOUSE_PS2, EEPROM_AT24, GPIO base drivers renamed, and an entire media menu
 # that silently swallows CONFIG_VIDEO_DEV. A fragment that "looked right" was

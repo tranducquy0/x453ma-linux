@@ -88,7 +88,7 @@ only on a cold path — SD card reader, fallback NIC, boot menu, rescue media.
 
 ## 3. Verifying and rebasing
 
-Kernel symbol names drift between releases. In the 7.2 tree alone:
+Kernel symbol names drift between releases. In the 7.2 tree alone (and still true on 7.3):
 
 | Symbol | Reality |
 |---|---|
@@ -450,7 +450,7 @@ power. Install `linux-firmware` and confirm with `iw reg get`.
 
 ### 9.7 Build not verified end to end
 
-The configuration resolves on linux 7.2.7 with **219 settings honoured
+The configuration resolves on linux 7.3.6 with **219 settings honoured
 verbatim, 0 conflicts and 0 unexpected absences**. A full compile has not been
 run to completion, so "it builds" is unconfirmed. A build attempt failed early
 during `make prepare`:
