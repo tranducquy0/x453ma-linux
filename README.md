@@ -59,15 +59,38 @@ a config file at all. It has been replaced by the layout described below.
 on top of upstream `x86_64_defconfig`:
 
 ```sh
-make O=build defconfig
-scripts/kconfig/merge_config.sh -m -O build build/.config \
-    config/x453ma.fragment config/build-speed.fragment
-make O=build olddefconfig
+make O=build/<profile> defconfig
+scripts/kconfig/merge_config.sh -m -O build/<profile> build/<profile>/.config \
+    config/x453ma.fragment config/build-speed.fragment [profile overlay]
+make O=build/<profile> olddefconfig
 ```
 
-`config/x453ma.config` is the fully resolved result, kept as a snapshot and for
-reference. It is regenerated rather than edited — see §3 for why that
-distinction matters.
+The stack is applied last-wins. `config/x453ma.fragment` is the hardware base;
+optional overlay fragments in `config/profiles/` change features without
+editing it. `config/x453ma.config` (full) and `config/x453ma-nobat.config`
+(no-bat) are resolved snapshots for reference, regenerated rather than edited
+— see §3 for why that distinction matters. Snapshots carry the generating
+toolchain version, so regenerate after a compiler change.
+
+### Profiles
+
+| Profile | Kernel name / localversion | Purpose |
+|---|---|---|
+| `full` (default) | `x453ma` / `-x453ma` | everything enabled for this laptop |
+| `no-bat` | `x453ma-nobat` / `-x453ma-nobat` | battery driver never loads; boot cmdline gets `module_blacklist=battery` |
+| `custom` | `x453ma-custom` / `-x453ma-custom` | interactive feature wizard, see below |
+| `ci` | `x453ma-ci` / `-x453ma-ci` | full hardware, build-time knobs tuned for throwaway CI runners |
+
+Each profile has its own `build/<id>/` directory, snapshot path and
+`/boot/vmlinuz-<name>` / `/etc/mkinitcpio.d/<name>.preset`, so profiles can
+coexist. `no-bat` cannot drop `CONFIG_ACPI_BATTERY` outright: `ASUS_WMI`
+depends on it, and disabling it would remove fan control and the rfkill
+switch. It builds `ACPI_BATTERY=m` with the dependent ASUS symbols modular and
+uses the kernel's built-in command line to blacklist `battery.ko` at boot;
+`CMDLINE_OVERRIDE` stays off, so the bootloader command line still applies.
+`ci` only changes build-time options (no debug info/BTF, no LTO, no ftrace/ORC,
+no `WERROR`, smaller kallsyms, uncompressed modules); drivers stay identical
+to `full`.
 
 ### Why not a checked-in `.config`
 
@@ -115,21 +138,25 @@ developing this file:
 `scripts/verify-config.sh` catches both classes of failure:
 
 ```sh
-scripts/verify-config.sh                                       # this tree
-CONFIG_LINUX_DIR=/path/to/new/linux scripts/verify-config.sh   # another tree
+scripts/verify-config.sh                                       # full, this tree
+scripts/verify-config.sh --profile no-bat                      # another profile
+CONFIG_LINUX_DIR=/path/to/new/linux scripts/verify-config.sh --profile ci
 ```
 
-It merges the fragment, resolves it, and diffs what was requested against what
-Kconfig produced. Conflicts and unexpected absences exit non-zero. Absences that
-are expected (parent menu off, dependency-gated) are listed in
-`EXPECTED_ABSENT` inside the script and should be extended deliberately.
+It merges the whole profile stack, resolves it, and compares the effective
+requested state (later fragments override earlier ones) against what Kconfig
+produced. Conflicts and requested-enabled symbols that disappear exit non-zero.
+A requested-off symbol that Kconfig omits because its parent menu is off
+counts as satisfied, not as an unexpected absence. `EXPECTED_ABSENT` remains
+for actively required symbols that vanish; extend it deliberately.
 
 **Rebasing is then just:**
 
 ```sh
 tar -xf linux-<new>.tar.xz
-CONFIG_LINUX_DIR=$PWD/linux-<new> scripts/verify-config.sh
-SRC=$PWD/linux-<new> scripts/x453ma-kernel.sh both
+CONFIG_LINUX_DIR=$PWD/linux-<new> scripts/verify-config.sh --profile full
+CONFIG_LINUX_DIR=$PWD/linux-<new> scripts/verify-config.sh --profile no-bat
+SRC=$PWD/linux-<new> scripts/x453ma-kernel.sh both --profile full
 ```
 
 Nothing else carries over. There is no series to forward-apply, which is the
@@ -257,22 +284,45 @@ Requires `base-devel`, `bc`, `flex`, `bison`, `openssl`, `libelf`, `zstd`,
 tar -xf linux-<ver>.tar.xz                 # pristine tree next to this directory
 cd linux-<ver> && make mrproper && cd ..
 
-scripts/x453ma-kernel.sh config            # defconfig + fragments + olddefconfig
+scripts/x453ma-kernel.sh config            # full: defconfig + fragments + olddefconfig
 scripts/x453ma-kernel.sh build             # bzImage + modules, out-of-tree
 sudo scripts/x453ma-kernel.sh install
 sudo scripts/x453ma-kernel.sh both         # both steps
 
-scripts/x453ma-kernel.sh info              # paths, jobs, swap, ccache, boot mode
-scripts/x453ma-kernel.sh verify            # re-run the config verification
+scripts/x453ma-kernel.sh --profile no-bat config
+scripts/x453ma-kernel.sh --profile no-bat build
+sudo scripts/x453ma-kernel.sh --profile no-bat install
+
+scripts/x453ma-kernel.sh --profile custom config --reconfigure
+scripts/x453ma-kernel.sh --profile custom build   # wizard auto-runs if no fragment
+scripts/x453ma-kernel.sh --profile ci build        # CI-speed build, local equivalent
+
+scripts/x453ma-kernel.sh profiles          # list profiles, snapshots, builds
+scripts/x453ma-kernel.sh info              # paths, fragments, jobs, ccache, boot mode
+scripts/x453ma-kernel.sh verify            # re-run config verification (--profile works)
 ```
 
 Out-of-tree builds require a clean source tree. The script detects a dirty one
-and explains how to clean it rather than running `mrproper` unprompted.
+and explains how to clean it rather than running `mrproper` unprompted. Builds
+now live in `build/<profile>/`; the old flat `build/` is not reused.
 
-`install` writes `/boot/vmlinuz-x453ma`, installs modules to
+`install` writes `/boot/vmlinuz-<name>`, installs modules to
 `/usr/lib/modules/<release>/`, writes an mkinitcpio preset at
-`/etc/mkinitcpio.d/x453ma.preset` (mirroring Arch's stock `linux.preset`) and
-runs `mkinitcpio -p x453ma`.
+`/etc/mkinitcpio.d/<name>.preset` (mirroring Arch's stock `linux.preset`) and
+runs `mkinitcpio -p <name>`. A build marker in `build/<profile>/.profile`
+prevents installing one profile from another profile's build dir.
+
+### Custom profile wizard
+
+`--profile custom` prompts feature by feature with `read -n1`:
+`y` built-in, `m` module, `n` off, Enter keeps the default, `q` finishes the
+remaining defaults. The catalog is `config/features.conf` (bundles of Kconfig
+symbols; boot-path drivers are deliberately not offered). The summary asks
+`[s]ave [e]dit [a]bort`; nothing is saved until `verify-config.sh --profile
+custom` accepts the candidate. Answers are stored in
+`config/profiles/custom.fragment` (gitignored). Re-run with
+`--reconfigure`; builds without it reuse the saved fragment. Piped stdin works
+for scripted use.
 
 **NVRAM policy in the install step.** Only `bootctl update` is run, and only if
 systemd-boot is already installed. `update` refreshes the loader binary on the
@@ -291,11 +341,26 @@ options root=PARTUUID=<root-partuuid> rootflags=subvol=@ rw rootfstype=btrfs
 Keep an existing stock entry as a fallback. Obtain the real `PARTUUID` with
 `findmnt -no PARTUUID /`.
 
-Additional fragments can be appended without editing the tracked ones:
+Additional fragments are appended last, after the profile overlay, without
+editing the tracked ones:
 
 ```sh
-KERNEL_FRAGMENT=/path/to/mine.fragment scripts/x453ma-kernel.sh config
+KERNEL_FRAGMENT=/path/to/mine.fragment scripts/x453ma-kernel.sh config --profile full
 ```
+
+A fragment cannot change the profile's `CONFIG_LOCALVERSION`; config
+resolution fails loudly if identity drifts.
+
+### GitHub CI/CD
+
+`.github/workflows/kernel.yml` runs a fast config-resolution matrix
+(`full`, `no-bat`, `ci`, and a canned `custom` run) on PRs, then builds the
+`ci` profile on `ubuntu-24.04` with pinned kernel 7.3.6, cached tarball and
+ccache. CI uploads `vmlinuz-x453ma-ci`, a zstd module tree, `System.map`,
+resolved config, build info and SHA-256 sums; version tags publish the same
+files to a GitHub release. The runner toolchain is Ubuntu's GCC, not the
+laptop's Arch GCC, so CI proves config + compile, not bit-identical local
+builds. CI never runs `install`, `mkinitcpio`, or touches NVRAM.
 
 ---
 
@@ -450,10 +515,13 @@ power. Install `linux-firmware` and confirm with `iw reg get`.
 
 ### 9.7 Build not verified end to end
 
-The configuration resolves on linux 7.3.6 with **219 settings honoured
-verbatim, 0 conflicts and 0 unexpected absences**. A full compile has not been
-run to completion, so "it builds" is unconfirmed. A build attempt failed early
-during `make prepare`:
+On linux 7.3.6 the `full` stack resolves with **221 requested settings
+honoured verbatim, 23 requested-off symbols omitted because their menu is off,
+0 conflicts and 0 requested-enabled symbols missing** (the base fragment alone:
+219 honoured, 19 off/omitted). A full compile has not been run to completion
+locally, so "it builds on this laptop" is still unconfirmed; the new CI
+workflow is the place where the `ci` profile gets compile-tested. A previous
+build attempt failed early during `make prepare`:
 
 ```
 arch/x86/include/asm/ftrace.h:9: error: #error Compiler does not support fentry?
@@ -520,7 +588,13 @@ kernel defect — the kernel is retrying and reporting correctly.
 |---|---|
 | `config/x453ma.fragment` | authoritative config delta over `x86_64_defconfig` |
 | `config/build-speed.fragment` | optional: faster builds, sidesteps the fentry failure |
-| `config/x453ma.config` | resolved snapshot; regenerate, do not hand-edit |
+| `config/profiles/` | profile metadata + overlays (`no-bat`, `ci`, `custom`) |
+| `config/features.conf` | curated feature catalog for the custom wizard |
+| `config/x453ma.config` | full resolved snapshot; regenerate, do not hand-edit |
+| `config/x453ma-nobat.config` | no-bat resolved snapshot; regenerate, do not hand-edit |
 | `patches/README.md` | why the patchset is empty — hardware defects and build speed |
-| `scripts/x453ma-kernel.sh` | `config` / `build` / `install` / `both` / `verify` / `info` |
-| `scripts/verify-config.sh` | prove the fragments still resolve on a given tree |
+| `scripts/x453ma-kernel.sh` | profiles, `config` / `build` / `install` / `both` / `verify` / `info` / `profiles` |
+| `scripts/custom-profile.sh` | interactive custom profile feature wizard |
+| `scripts/profile.sh` | shared profile metadata + fragment-stack helpers |
+| `scripts/verify-config.sh` | prove a profile's fragments resolve on a given tree |
+| `.github/workflows/kernel.yml` | CI config matrix, `ci` profile build, artifacts/releases |
