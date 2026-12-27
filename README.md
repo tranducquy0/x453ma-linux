@@ -312,6 +312,36 @@ now live in `build/<profile>/`; the old flat `build/` is not reused.
 runs `mkinitcpio -p <name>`. A build marker in `build/<profile>/.profile`
 prevents installing one profile from another profile's build dir.
 
+### Install a CI-built kernel zip
+
+Download a workflow artifact zip (GitHub names it
+`kernel-<profile>-<sha>.zip`, e.g. `kernel-ci-abc1234.zip`) and install it
+without a source tree:
+
+```sh
+unzip -l ~/Downloads/kernel-ci-abc1234.zip   # optional look
+sudo scripts/x453ma-kernel.sh install-zip ~/Downloads/kernel-ci-abc1234.zip
+```
+
+For the checked-in artifact in this repository, run:
+
+```sh
+sudo scripts/x453ma-kernel.sh install-zip kernel-ci-b67b00ab8a29b0b31c5d078738a68a693733c05a.zip
+```
+
+The installer reads `build-info.txt` to detect the profile and kernel release,
+checks that the release matches the profile localversion, verifies
+`sha256sums.txt`, and rejects unsafe paths in both the zip and the modules
+archive. Modules are staged under `/usr/lib/modules`, swapped in with rollback
+if `depmod` fails, then `/boot/vmlinuz-<name>`, the mkinitcpio preset and the
+initramfs are written exactly as for a local `install`. Writable zip modes are
+rejected before anything under `/boot` or `/usr/lib/modules` is touched.
+`--profile` is unnecessary (and rejected if it disagrees with the zip's
+profile). The installer writes a systemd-boot entry when `/boot/loader` exists
+and updates GRUB's generated menu when GRUB is installed. Both entries reuse
+the current kernel command line, so the upstream kernel remains available.
+No `bootctl install` or `efibootmgr` call is made.
+
 ### Custom profile wizard
 
 `--profile custom` prompts feature by feature with `read -n1`:
@@ -324,14 +354,15 @@ custom` accepts the candidate. Answers are stored in
 `--reconfigure`; builds without it reuse the saved fragment. Piped stdin works
 for scripted use.
 
-**NVRAM policy in the install step.** Only `bootctl update` is run, and only if
-systemd-boot is already installed. `update` refreshes the loader binary on the
-ESP; `install` is the operation that creates a `Boot####` NVRAM entry, and it is
-never invoked. `efibootmgr` is never invoked either. Boot entries stay an
-explicit manual action; the script prints the `loader.conf` stanza to paste.
+**NVRAM policy in the install step.** The script writes a systemd-boot entry
+under `/boot/loader/entries/` when `/boot/loader` exists. If GRUB is installed,
+it adds a managed entry to `/etc/grub.d/40_custom` and regenerates the existing
+GRUB config. Both entries reuse the current kernel command line. These are
+config-file changes only: the script never runs `bootctl install` or
+`efibootmgr`, and does not create firmware `Boot####` entries.
 
 ```
-# /boot/loader/loader.conf
+# /boot/loader/entries/arch-x453ma.conf
 title   Arch Linux (x453ma)
 linux   /vmlinuz-x453ma
 initrd  /initramfs-x453ma.img
@@ -361,7 +392,8 @@ resolved config, build info and SHA-256 sums; version tags publish the same
 files to a GitHub release. Manual `workflow_dispatch` runs offer two dropdowns:
 Linux version (`7.3.6`, `7.3.11`; both verified, checksums in
 `.github/kernel-checksums.txt`) and profile (`ci`, `full`, `no-bat`, `custom`).
-Forks inherit both. The runner toolchain is Ubuntu's GCC, not the laptop's Arch
+Forks inherit both. Uploaded artifacts are zips that
+`scripts/x453ma-kernel.sh install-zip` can install directly (see §7). The runner toolchain is Ubuntu's GCC, not the laptop's Arch
 GCC, so CI proves config + compile, not bit-identical local builds. CI never
 runs `install`, `mkinitcpio`, or touches NVRAM.
 
