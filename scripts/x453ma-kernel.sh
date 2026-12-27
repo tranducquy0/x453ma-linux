@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
-# x453ma-kernel — build and install the X453MA kernel on Arch Linux.
+# x453ma-kernel — build and install the X453MA kernel on Arch Linux or Void.
 #
 #   ./scripts/x453ma-kernel.sh [--profile P] config   re-resolve .config from defconfig+fragments
 #   ./scripts/x453ma-kernel.sh [--profile P] build    build bzImage + modules (out-of-tree)
-#   ./scripts/x453ma-kernel.sh [--profile P] install  install into /boot + /usr/lib/modules
+#   ./scripts/x453ma-kernel.sh [--profile P] install  install into /boot + modules dir
 #   ./scripts/x453ma-kernel.sh install-zip <zip>      install a CI-built kernel zip
 #   ./scripts/x453ma-kernel.sh [--profile P] both     build then install
 #   ./scripts/x453ma-kernel.sh [--profile P] verify   check the fragments still resolve
@@ -39,6 +39,17 @@ usage() {
 
 # shellcheck source=scripts/profile.sh
 source "$PKG/scripts/profile.sh"
+
+DISTRO_ID="$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | head -1 | tr -d '"')"
+DISTRO_NAME="$(sed -n 's/^NAME="\([^"]*\)".*/\1/p' /etc/os-release 2>/dev/null | head -1)"
+[[ -n "$DISTRO_NAME" ]] || DISTRO_NAME="Linux"
+if [[ "$DISTRO_ID" == void ]]; then
+    MODULES_DIR=/lib/modules
+    INITRAMFS_TOOL=dracut
+else
+    MODULES_DIR=/usr/lib/modules
+    INITRAMFS_TOOL=mkinitcpio
+fi
 
 PROFILE=full
 PROFILE_SET=0
@@ -110,7 +121,11 @@ if [[ "$USE_CCACHE" == yes ]]; then
         ccache -z >/dev/null 2>&1 || true
         MAKE_CC="ccache gcc"
     else
-        warn "USE_CCACHE=yes requested but ccache is not installed (pacman -S ccache)"
+        if [[ "$DISTRO_ID" == void ]]; then
+            warn "USE_CCACHE=yes requested but ccache is not installed (xbps-install -S ccache)"
+        else
+            warn "USE_CCACHE=yes requested but ccache is not installed (pacman -S ccache)"
+        fi
         USE_CCACHE=no
     fi
 fi
@@ -203,7 +218,11 @@ cmd_build() {
     if [[ "$USE_CCACHE" == yes ]]; then
         log "ccache: on (CCACHE_DIR=${CCACHE_DIR:-$HOME/.cache/ccache})"
     else
-        log "ccache: OFF — consider: sudo pacman -S ccache  (biggest build-time win)"
+        if [[ "$DISTRO_ID" == void ]]; then
+            log "ccache: OFF — consider: sudo xbps-install -S ccache  (biggest build-time win)"
+        else
+            log "ccache: OFF — consider: sudo pacman -S ccache  (biggest build-time win)"
+        fi
     fi
     log "building profile '$PROFILE' with -j$JOBS  (JOBS=$JOBS to override; kernelrelease derived after)"
     make -C "$SRC" O="$BUILD" -j"$JOBS" CC="$MAKE_CC" HOSTCC="$MAKE_CC" bzImage modules
@@ -222,8 +241,15 @@ cmd_build() {
     log "run '$0 install --profile $PROFILE' to install, or '$0 both --profile $PROFILE' next time"
 }
 
-write_initramfs_and_preset() { # <kname> <vmlinuz>
-    local kname="$1" vmlinuz="$2"
+write_initramfs() { # <kname> <kver>
+    local kname="$1" kver="$2" image="/boot/initramfs-$1.img"
+    if [[ "$DISTRO_ID" == void ]]; then
+        command -v dracut >/dev/null 2>&1 || die "Void install requires dracut (xbps-install -S dracut)"
+        log "building initramfs with dracut for $kver"
+        dracut --force --kver "$kver" "$image"
+        return
+    fi
+
     local preset="/etc/mkinitcpio.d/${kname}.preset"
     log "writing mkinitcpio preset: $preset"
     install -d -m 0755 /etc/mkinitcpio.d
@@ -258,13 +284,13 @@ write_systemd_boot_entry() { # <kname> <options>
     local kname="$1" options="$2" entries="/boot/loader/entries"
     [[ -d /boot/loader ]] || return 0
     install -d -m 0755 "$entries"
-    cat > "$entries/arch-$kname.conf" <<EOF
-title   Arch Linux ($kname)
+    cat > "$entries/$kname.conf" <<EOF
+title   $DISTRO_NAME ($kname)
 linux   /vmlinuz-$kname
 initrd  /initramfs-$kname.img
 options $options
 EOF
-    log "wrote systemd-boot entry $entries/arch-$kname.conf"
+    log "wrote systemd-boot entry $entries/$kname.conf"
 }
 
 write_grub_entry() { # <kname> <options>
@@ -290,7 +316,7 @@ write_grub_entry() { # <kname> <options>
     awk -v marker="$marker" 'index($0, marker) == 1 { skip=1; next } skip && $0 == "# END x453ma-kernel" { skip=0; next } !skip { print }' "$custom" > "$temp"
     cat >> "$temp" <<EOF
 $marker
-menuentry 'Arch Linux ($kname)' --class arch --class gnu-linux --class gnu --class os {
+menuentry '$DISTRO_NAME ($kname)' --class gnu-linux --class gnu --class os {
     search --no-floppy --fs-uuid --set=root $fs_uuid
     linux /vmlinuz-$kname $options
     initrd /initramfs-$kname.img
@@ -308,11 +334,13 @@ update_bootloader_and_print_entry() { # <kname>
     current_kernel_options || { warn "cannot read current kernel options; skipped bootloader entries"; return 0; }
     write_systemd_boot_entry "$kname" "$CURRENT_OPTIONS"
     write_grub_entry "$kname" "$CURRENT_OPTIONS"
-    log "installed. Reboot and select 'Arch Linux ($kname)' to boot this kernel."
+    log "installed. Reboot and select '$DISTRO_NAME ($kname)' to boot this kernel."
 }
 
 cmd_install() {
     need_root "install --profile $PROFILE"
+    command -v "$INITRAMFS_TOOL" >/dev/null 2>&1 \
+        || die "missing initramfs tool: $INITRAMFS_TOOL"
     assert_build_profile
     local kver; kver="$(cat "$BUILD/.kernelrelease" 2>/dev/null || kver_of)"
     [[ -n "$kver" && -f "$BUILD/arch/x86/boot/bzImage" ]] || die "nothing built for profile '$PROFILE'; run '$0 build --profile $PROFILE' first"
@@ -321,8 +349,8 @@ cmd_install() {
     log "profile: $PROFILE  kernel release: $kver"
 
     # ---- modules -----------------------------------------------------
-    log "installing modules to /usr/lib/modules/$kver"
-    rm -rf "/usr/lib/modules/$kver"
+    log "installing modules to $MODULES_DIR/$kver"
+    rm -rf "$MODULES_DIR/$kver"
     make -C "$SRC" O="$BUILD" modules_install
     depmod -a "$kver"
 
@@ -332,7 +360,7 @@ cmd_install() {
     log "installing $vmlinuz"
     install -m 0644 "$BUILD/arch/x86/boot/bzImage" "$vmlinuz"
 
-    write_initramfs_and_preset "$KNAME" "$vmlinuz"
+    write_initramfs "$KNAME" "$kver"
     update_bootloader_and_print_entry "$KNAME"
 }
 
@@ -366,7 +394,7 @@ cmd_install_zip() {
     if ! command -v unzip >/dev/null 2>&1 && ! command -v bsdtar >/dev/null 2>&1; then
         die "need unzip or bsdtar to read $zip"
     fi
-    for tool in tar zstd sha256sum depmod mkinitcpio; do
+    for tool in tar zstd sha256sum depmod "$INITRAMFS_TOOL"; do
         command -v "$tool" >/dev/null 2>&1 || die "missing required tool: $tool"
     done
 
@@ -451,17 +479,17 @@ cmd_install_zip() {
     grep -q "^lib/modules/$zip_krel/" <<<"$mod_list" \
         || die "modules archive does not contain lib/modules/$zip_krel/"
 
-    install -d -m 0755 /usr/lib/modules
-    ZIP_STAGE="$(mktemp -d "/usr/lib/modules/.x453ma-zip.XXXXXX")"
+    install -d -m 0755 "$MODULES_DIR"
+    ZIP_STAGE="$(mktemp -d "$MODULES_DIR/.x453ma-zip.XXXXXX")"
     log "staging modules for $zip_krel"
     tar --zstd --no-same-owner -xf "$mods" -C "$ZIP_STAGE" \
         || die "failed to extract modules archive"
     local staged="$ZIP_STAGE/lib/modules/$zip_krel"
     [[ -d "$staged" ]] || die "modules archive did not produce $staged"
 
-    local target="/usr/lib/modules/$zip_krel"
+    local target="$MODULES_DIR/$zip_krel"
     if [[ -e "$target" ]]; then
-        ZIP_BACKUP="/usr/lib/modules/.x453ma-old-$zip_krel.$$"
+        ZIP_BACKUP="$MODULES_DIR/.x453ma-old-$zip_krel.$$"
         rm -rf -- "$ZIP_BACKUP"
         mv "$target" "$ZIP_BACKUP" || die "cannot move old modules aside"
     fi
@@ -491,7 +519,7 @@ cmd_install_zip() {
     log "installing $vmlinuz"
     install -m 0644 "$image" "$vmlinuz"
 
-    write_initramfs_and_preset "$zip_kname" "$vmlinuz"
+    write_initramfs "$zip_kname" "$zip_krel"
     update_bootloader_and_print_entry "$zip_kname"
 }
 
@@ -499,6 +527,8 @@ cmd_info() {
     local kver frag_out
     kver="$(cat "$BUILD/.kernelrelease" 2>/dev/null || kver_of || true)"
     echo "profile     : $PROFILE ($P_DESC)"
+    echo "distribution: $DISTRO_NAME ($DISTRO_ID)"
+    echo "modules dir : $MODULES_DIR"
     echo "source tree : $SRC"
     echo "build dir   : $BUILD"
     echo "kernel name : $KNAME"
@@ -513,10 +543,14 @@ cmd_info() {
     fi
     echo "snapshot    : $SNAPSHOT"
     echo "jobs        : $JOBS"
-    echo "ccache      : $( [[ "$USE_CCACHE" == yes ]] && echo "on (${CCACHE_DIR:-$HOME/.cache/ccache})" || echo 'off — sudo pacman -S ccache' )"
+    if [[ "$DISTRO_ID" == void ]]; then
+        echo "ccache      : $( [[ "$USE_CCACHE" == yes ]] && echo "on (${CCACHE_DIR:-$HOME/.cache/ccache})" || echo 'off — sudo xbps-install -S ccache' )"
+    else
+        echo "ccache      : $( [[ "$USE_CCACHE" == yes ]] && echo "on (${CCACHE_DIR:-$HOME/.cache/ccache})" || echo 'off — sudo pacman -S ccache' )"
+    fi
     echo "compiler    : $MAKE_CC ($(gcc --version 2>/dev/null | head -1))"
     echo "kernelrelease: ${kver:-<not built>}"
-    echo "mkinitcpio  : $(command -v mkinitcpio || echo '<not installed>')"
+    echo "$INITRAMFS_TOOL : $(command -v "$INITRAMFS_TOOL" || echo '<not installed>')"
     echo "bootctl     : $(command -v bootctl   || echo '<not installed>')"
     echo "/boot       : $(findmnt -no SOURCE,FSTYPE /boot 2>/dev/null || echo '<not a separate mount>')"
     echo "booted via  : $( [[ -d /sys/firmware/efi ]] && echo UEFI || echo 'BIOS/CSM' )"

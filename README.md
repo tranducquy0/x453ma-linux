@@ -82,7 +82,7 @@ toolchain version, so regenerate after a compiler change.
 | `ci` | `x453ma-ci` / `-x453ma-ci` | full hardware, build-time knobs tuned for throwaway CI runners |
 
 Each profile has its own `build/<id>/` directory, snapshot path and
-`/boot/vmlinuz-<name>` / `/etc/mkinitcpio.d/<name>.preset`, so profiles can
+`/boot/vmlinuz-<name>` plus a distro-specific initramfs, so profiles can
 coexist. `no-bat` cannot drop `CONFIG_ACPI_BATTERY` outright: `ASUS_WMI`
 depends on it, and disabling it would remove fan control and the rfkill
 switch. It builds `ACPI_BATTERY=m` with the dependent ASUS symbols modular and
@@ -275,10 +275,18 @@ unwritten territory.
 
 ---
 
-## 7. Build and install (Arch Linux)
+## 7. Build and install (Arch Linux / Void Linux)
 
 Requires `base-devel`, `bc`, `flex`, `bison`, `openssl`, `libelf`, `zstd`,
 `cpio`, `mkinitcpio`.
+
+Void uses the same kernel build dependencies plus `dracut`. Install its build
+tools and initramfs generator with XBPS, then use the same `config`, `build`,
+`install`, and `install-zip` commands below:
+
+```sh
+sudo xbps-install -S base-devel bc flex bison openssl-devel elfutils-devel zstd dracut
+```
 
 ```sh
 tar -xf linux-<ver>.tar.xz                 # pristine tree next to this directory
@@ -306,11 +314,12 @@ Out-of-tree builds require a clean source tree. The script detects a dirty one
 and explains how to clean it rather than running `mrproper` unprompted. Builds
 now live in `build/<profile>/`; the old flat `build/` is not reused.
 
-`install` writes `/boot/vmlinuz-<name>`, installs modules to
-`/usr/lib/modules/<release>/`, writes an mkinitcpio preset at
-`/etc/mkinitcpio.d/<name>.preset` (mirroring Arch's stock `linux.preset`) and
-runs `mkinitcpio -p <name>`. A build marker in `build/<profile>/.profile`
-prevents installing one profile from another profile's build dir.
+`install` writes `/boot/vmlinuz-<name>` and installs modules under the distro's
+module directory: `/usr/lib/modules/<release>/` on Arch and
+`/lib/modules/<release>/` on Void. Arch gets an mkinitcpio preset and
+`mkinitcpio -p <name>`; Void runs `dracut --force /boot/initramfs-<name>.img
+<release>`. A build marker in `build/<profile>/.profile` prevents installing
+one profile from another profile's build dir.
 
 ### Install a CI-built kernel zip
 
@@ -332,10 +341,10 @@ sudo scripts/x453ma-kernel.sh install-zip kernel-ci-b67b00ab8a29b0b31c5d078738a6
 The installer reads `build-info.txt` to detect the profile and kernel release,
 checks that the release matches the profile localversion, verifies
 `sha256sums.txt`, and rejects unsafe paths in both the zip and the modules
-archive. Modules are staged under `/usr/lib/modules`, swapped in with rollback
-if `depmod` fails, then `/boot/vmlinuz-<name>`, the mkinitcpio preset and the
-initramfs are written exactly as for a local `install`. Writable zip modes are
-rejected before anything under `/boot` or `/usr/lib/modules` is touched.
+archive. Modules are staged under the distro's module directory and swapped in
+with rollback if `depmod` fails. Then `/boot/vmlinuz-<name>` and the initramfs
+are written using mkinitcpio on Arch or dracut on Void. Writable zip modes are
+rejected before anything under `/boot` or the module directory is touched.
 `--profile` is unnecessary (and rejected if it disagrees with the zip's
 profile). The installer writes a systemd-boot entry when `/boot/loader` exists
 and updates GRUB's generated menu when GRUB is installed. Both entries reuse
@@ -362,7 +371,7 @@ config-file changes only: the script never runs `bootctl install` or
 `efibootmgr`, and does not create firmware `Boot####` entries.
 
 ```
-# /boot/loader/entries/arch-x453ma.conf
+# /boot/loader/entries/x453ma.conf
 title   Arch Linux (x453ma)
 linux   /vmlinuz-x453ma
 initrd  /initramfs-x453ma.img
